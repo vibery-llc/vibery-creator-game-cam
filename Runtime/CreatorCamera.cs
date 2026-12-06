@@ -11,6 +11,9 @@ namespace Vibery.CreatorGameCam
     {
         const int Fps = 24;
         Camera lens;
+        readonly RaycastHit[] obstacles = new RaycastHit[32];
+        public Transform IgnoreCollisionsUnder { get; set; }
+        public LayerMask ObstacleLayers { get; set; } = 1;
         Transform subject;
         Pose hand;
         Texture2D pixels;
@@ -23,6 +26,7 @@ namespace Vibery.CreatorGameCam
         bool recording, fresh;
         public bool IsOpen => lens && lens.gameObject.activeSelf;
         public bool IsRecording => recording;
+        public double RecordingSeconds => recording ? Time.realtimeSinceStartupAsDouble - started : 0;
         public bool Portrait { get; private set; }
         public Shot Mode { get; private set; }
         public Texture Preview => target;
@@ -96,26 +100,41 @@ namespace Vibery.CreatorGameCam
             {
                 if (Mode == Shot.Selfie)
                 {
-                    var direction = hand.position - subject.position;
-                    if (direction.sqrMagnitude < .01f) direction = subject.forward;
-                    var desired = hand.position + direction.normalized * .46f + Vector3.up * .13f;
-                    var arm = desired - subject.position;
-                    if (Physics.Linecast(subject.position, desired, out var hit, 1, QueryTriggerInteraction.Ignore))
-                        desired = hit.point - arm.normalized * .05f;
-                    lens.transform.position = desired;
+                    // A resting controller often points at the floor. Frame from in
+                    // front of the subject while letting the user's wrist steer the stick.
+                    Vector3 front = Vector3.ProjectOnPlane(subject.forward, Vector3.up).normalized;
+                    if (front.sqrMagnitude < .01f) front = Vector3.forward;
+                    Vector3 offset = Vector3.ClampMagnitude(hand.position - subject.position, .8f);
+                    float side = Vector3.Dot(offset, Vector3.Cross(Vector3.up, front));
+                    Vector3 aim = subject.position + front * (1.12f + .3f * Vector3.Dot(front, offset))
+                        + Vector3.Cross(Vector3.up, front) * side + Vector3.up * (.1f + .32f * offset.y);
+                    lens.transform.position = ClearPosition(aim);
                 }
                 if (Mode == Shot.Orbit)
                 {
                     orbitAngle += 20f * Time.unscaledDeltaTime;
                     Vector3 offset = Quaternion.Euler(0, orbitAngle, 0) * Vector3.forward * 1.65f + Vector3.up * .16f;
                     Vector3 end = subject.position + offset;
-                    if (Physics.Linecast(subject.position, end, out var wall, 1, QueryTriggerInteraction.Ignore))
-                        end = wall.point - offset.normalized * .06f;
-                    lens.transform.position = end;
+                    lens.transform.position = ClearPosition(end);
                 }
-                var forward = subject.position - lens.transform.position;
+                var forward = subject.position - Vector3.up * .12f - lens.transform.position;
                 if (forward.sqrMagnitude > .0001f) lens.transform.rotation = Quaternion.LookRotation(forward, Vector3.up);
             }
+        }
+
+        Vector3 ClearPosition(Vector3 desired)
+        {
+            Vector3 ray = desired - subject.position;
+            float distance = ray.magnitude;
+            if (distance < .001f) return desired;
+            Vector3 direction = ray / distance;
+            int count = Physics.RaycastNonAlloc(subject.position, direction, obstacles, distance, ObstacleLayers, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < count; i++)
+            {
+                if (IgnoreCollisionsUnder && obstacles[i].transform.IsChildOf(IgnoreCollisionsUnder)) continue;
+                distance = Mathf.Min(distance, Mathf.Max(.015f, obstacles[i].distance - .06f));
+            }
+            return subject.position + direction * distance;
         }
 
         public void StartRecording()
