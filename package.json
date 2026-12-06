@@ -1,0 +1,13 @@
+{
+  "name": "com.vibery.creator-game-cam",
+  "version": "0.1.0",
+  "displayName": "vibery:CREATOR-GAME-CAM",
+  "description": "An embeddable selfie and tracking tripod camera for standalone Quest games.",
+  "unity": "6000.0",
+  "license": "MIT",
+  "author": { "name": "Vibery" },
+  "dependencies": {
+    "com.unity.modules.androidjni": "1.0.0",
+    "com.unity.modules.imageconversion": "1.0.0"
+  }
+}
