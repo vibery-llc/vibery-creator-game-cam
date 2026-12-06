@@ -126,10 +126,10 @@ public final class QuestMovie {
         boolean photo = type.startsWith("image/");
         ContentResolver resolver = context.getContentResolver();
         ContentValues values = new ContentValues();
-        values.put("display_name", file.getName());
-        values.put("mime_type", type);
-        values.put("relative_path", (photo ? "Pictures/" : "Movies/") + "Vibery");
-        values.put("is_pending", 1);
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, file.getName());
+        values.put(MediaStore.MediaColumns.MIME_TYPE, type);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, (photo ? "Pictures/" : "Movies/") + "Vibery");
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         Uri uri = resolver.insert(photo ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI : MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
         if (uri == null) throw new IllegalStateException("Could not create gallery item");
         try {
@@ -139,7 +139,7 @@ public final class QuestMovie {
                 while ((n = in.read(chunk)) != -1) out.write(chunk, 0, n);
             }
             values.clear();
-            values.put("is_pending", 0);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0);
             if (resolver.update(uri, values, null, null) != 1) throw new IllegalStateException("Could not publish gallery item");
         } catch (Exception e) { resolver.delete(uri, null, null); throw e; }
     }
