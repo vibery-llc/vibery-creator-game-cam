@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace Vibery.CreatorGameCam
 {
-    public enum Shot { Selfie, Handheld, TrackingTripod }
+    public enum Shot { Selfie, Handheld, TrackingTripod, Orbit }
 
     [DefaultExecutionOrder(220)]
     public sealed class CreatorCamera : MonoBehaviour
@@ -15,6 +15,9 @@ namespace Vibery.CreatorGameCam
         Pose hand;
         Texture2D pixels;
         MovieWriter writer;
+        GameAudioTap tap;
+        float orbitAngle;
+        public bool IncludeGameAudio { get; set; } = true;
         RenderTexture target;
         double nextFrame, started;
         bool recording, fresh;
@@ -57,7 +60,12 @@ namespace Vibery.CreatorGameCam
         public void CycleShot()
         {
             if (!IsOpen) return;
-            Mode = (Shot)(((int)Mode + 1) % 3);
+            Mode = (Shot)(((int)Mode + 1) % 4);
+            if (Mode == Shot.Orbit)
+            {
+                Vector3 offset = lens.transform.position - subject.position;
+                orbitAngle = Mathf.Atan2(offset.x, offset.z) * Mathf.Rad2Deg;
+            }
             PositionLens();
         }
 
@@ -96,6 +104,15 @@ namespace Vibery.CreatorGameCam
                         desired = hit.point - arm.normalized * .05f;
                     lens.transform.position = desired;
                 }
+                if (Mode == Shot.Orbit)
+                {
+                    orbitAngle += 20f * Time.unscaledDeltaTime;
+                    Vector3 offset = Quaternion.Euler(0, orbitAngle, 0) * Vector3.forward * 1.65f + Vector3.up * .16f;
+                    Vector3 end = subject.position + offset;
+                    if (Physics.Linecast(subject.position, end, out var wall, 1, QueryTriggerInteraction.Ignore))
+                        end = wall.point - offset.normalized * .06f;
+                    lens.transform.position = end;
+                }
                 var forward = subject.position - lens.transform.position;
                 if (forward.sqrMagnitude > .0001f) lens.transform.rotation = Quaternion.LookRotation(forward, Vector3.up);
             }
@@ -105,7 +122,18 @@ namespace Vibery.CreatorGameCam
         {
             if (!IsOpen || writer != null) return;
             started = Time.realtimeSinceStartupAsDouble;
-            writer = new MovieWriter(Folder, target.width, target.height, Fps);
+            PcmRing audio = null;
+            if (IncludeGameAudio)
+            {
+                var listener = FindAnyObjectByType<AudioListener>();
+                if (listener && listener.isActiveAndEnabled && AudioSettings.outputSampleRate > 0)
+                {
+                    if (!listener.TryGetComponent(out tap)) tap = listener.gameObject.AddComponent<GameAudioTap>();
+                    audio = new PcmRing(AudioSettings.outputSampleRate);
+                    tap.Target = audio;
+                }
+            }
+            writer = new MovieWriter(Folder, target.width, target.height, Fps, audio);
             recording = true;
             nextFrame = 0;
             Status = "Recording";
@@ -114,6 +142,7 @@ namespace Vibery.CreatorGameCam
         {
             if (!recording) return;
             recording = false;
+            if (tap) tap.Target = null;
             Status = "Saving clip…";
             writer.Stop();
         }
@@ -122,6 +151,7 @@ namespace Vibery.CreatorGameCam
             if (writer != null && writer.Done)
             {
                 recording = false;
+                if (tap) tap.Target = null;
                 Status = writer.Result;
                 writer = null;
             }

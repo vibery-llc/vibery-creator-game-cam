@@ -18,13 +18,15 @@ namespace Vibery.CreatorGameCam
         readonly BlockingCollection<Frame> queue = new(2);
         readonly ConcurrentQueue<byte[]> pool = new();
         readonly int width, height, fps;
+        readonly PcmRing audio;
         readonly string folder;
         readonly Thread worker;
         public volatile bool Done;
         public string Result { get; private set; }
 
-        public MovieWriter(string folder, int width, int height, int fps)
+        public MovieWriter(string folder, int width, int height, int fps, PcmRing audio)
         {
+            this.audio = audio;
             this.folder = folder;
             this.width = width;
             this.height = height;
@@ -45,9 +47,12 @@ namespace Vibery.CreatorGameCam
         {
             string file = Path.Combine(folder, "Cam-" + Guid.NewGuid().ToString("N") + ".mp4");
             string temp = file + ".partial";
+            string rawAudio = file + ".pcm";
+            string mixed = file + ".mixed";
             try
             {
                 Directory.CreateDirectory(folder);
+                using var pcm = audio != null ? File.Create(rawAudio) : null;
 #if UNITY_ANDROID && !UNITY_EDITOR
                 AndroidJNI.AttachCurrentThread();
                 try
@@ -58,6 +63,7 @@ namespace Vibery.CreatorGameCam
                     {
                         foreach (var frame in queue.GetConsumingEnumerable())
                         {
+                            audio?.Drain(pcm);
                             codec.Call("frame", frame.Bytes, frame.Time);
                             end = frame.Time + 1000000 / fps;
                             pool.Enqueue(frame.Bytes);
@@ -66,7 +72,13 @@ namespace Vibery.CreatorGameCam
                         codec.Call("finish", end);
                     }
                     finally { codec.Call("close"); }
-                    File.Move(temp, file);
+                    if (FinishAudio(pcm))
+                    {
+                        using var bridge = new AndroidJavaClass("com.vibery.gamecam.QuestSound");
+                        bridge.CallStatic("combine", temp, rawAudio, mixed, audio.Rate);
+                        File.Move(mixed, file);
+                    }
+                    else File.Move(temp, file);
                     Publish(file, "video/mp4");
                 }
                 finally { AndroidJNI.DetachCurrentThread(); }
@@ -82,6 +94,7 @@ namespace Vibery.CreatorGameCam
                     long written = 0;
                     foreach (var frame in queue.GetConsumingEnumerable())
                     {
+                        audio?.Drain(pcm);
                         long target = frame.Time * fps / 1000000;
                         while (written <= target)
                         {
@@ -95,7 +108,16 @@ namespace Vibery.CreatorGameCam
                     if (written == 0 || process.ExitCode != 0) throw new IOException("Video encoding failed");
                 }
                 finally { if (!process.HasExited) process.Kill(); }
-                File.Move(temp, file);
+                if (FinishAudio(pcm))
+                {
+                    var args = $"-hide_banner -loglevel error -i \"{temp}\" -f s16le -ar {audio.Rate} -ac 2 -i \"{rawAudio}\" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 128k -af apad -shortest -movflags +faststart -f mp4 \"{mixed}\"";
+                    using var mux = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, args)
+                        { UseShellExecute = false, CreateNoWindow = true });
+                    mux.WaitForExit();
+                    if (mux.ExitCode != 0) throw new IOException("Audio mux failed");
+                    File.Move(mixed, file);
+                }
+                else File.Move(temp, file);
 #else
                 throw new PlatformNotSupportedException("Recording requires Android or desktop");
 #endif
@@ -104,10 +126,22 @@ namespace Vibery.CreatorGameCam
             catch (Exception e) { Result = File.Exists(file) ? "Saved locally; gallery export failed: " + e.Message : "Recording failed: " + e.Message; }
             finally
             {
-                try { if (File.Exists(temp)) File.Delete(temp); }
-                catch (IOException) { }
+                foreach (string scratch in new[] { temp, rawAudio, mixed })
+                {
+                    try { File.Delete(scratch); }
+                    catch (IOException) { }
+                }
                 Done = true;
             }
+        }
+
+        bool FinishAudio(FileStream pcm)
+        {
+            if (pcm == null) return false;
+            audio.Drain(pcm);
+            bool hasSamples = pcm.Length >= 4;
+            pcm.Close();
+            return hasSamples;
         }
 
         internal static void Publish(string file, string type)
