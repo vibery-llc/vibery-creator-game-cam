@@ -10,7 +10,52 @@ namespace Vibery.CreatorGameCam
     public sealed class GameAudioTap : MonoBehaviour
     {
         internal volatile PcmRing Target;
-        void OnAudioFilterRead(float[] data, int channels) => Target?.Push(data, channels);
+        internal volatile VoiceRing Voice;
+        float[] mixed = Array.Empty<float>();
+
+        void OnAudioFilterRead(float[] data, int channels)
+        {
+            var target = Target;
+            if (target == null) return;
+            var voice = Voice;
+            if (voice == null || channels < 1) { target.Push(data, channels); return; }
+            // The voice goes into the recording only; the player keeps hearing the game as it was.
+            if (mixed.Length != data.Length) mixed = new float[data.Length];
+            for (int n = 0; n + channels <= data.Length; n += channels)
+            {
+                float v = voice.Pop();
+                for (int c = 0; c < channels; c++) mixed[n + c] = data[n + c] + v;
+            }
+            target.Push(mixed, channels);
+        }
+    }
+
+    /// <summary>Mono voice samples at the mixer rate. One producer (main thread), one consumer (mixer).</summary>
+    internal sealed class VoiceRing
+    {
+        readonly float[] ring = new float[1 << 16];
+        long head, tail;
+        public readonly int Rate;
+        public VoiceRing(int rate) { Rate = rate; }
+
+        public void Push(float[] samples, int count)
+        {
+            long cursor = head;
+            // Keep at most a quarter second queued so the voice can't drift behind the picture.
+            long lag = cursor - Volatile.Read(ref tail);
+            if (lag + count > Rate / 4) return;
+            for (int i = 0; i < count; i++) ring[(int)(cursor++ & (ring.Length - 1))] = samples[i];
+            Volatile.Write(ref head, cursor);
+        }
+
+        public float Pop()
+        {
+            long cursor = tail;
+            if (cursor >= Volatile.Read(ref head)) return 0;
+            float value = ring[(int)(cursor & (ring.Length - 1))];
+            Volatile.Write(ref tail, cursor + 1);
+            return value;
+        }
     }
 
     internal sealed class PcmRing
